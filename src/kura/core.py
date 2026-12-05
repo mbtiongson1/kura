@@ -96,7 +96,9 @@ class Core:
 
     def download(self, title: str, episode: int, overrides: dict, *,
                  dry_run=False, yes=False, resume=False, release_id=None, confirm=None,
-                 aliases: bool = True):
+                 aliases: bool = True, max_download_limit: str | None = None):
+        if max_download_limit is not None:
+            downloader.validate_download_limit(max_download_limit)
         # Serialize mutations across processes, including the entire foreground transfer.
         with self.store.lock() as lock_fd:
             self.store.recover()
@@ -182,7 +184,10 @@ class Core:
                    "existing": None}
             self.store.record(job, torrent.sanitized)
             try:
-                evidence = downloader.run(torrent, directory, self.store.root, lock_fd=lock_fd)
+                download_options = {"lock_fd": lock_fd}
+                if max_download_limit is not None:
+                    download_options["max_download_limit"] = max_download_limit
+                evidence = downloader.run(torrent, directory, self.store.root, **download_options)
                 job.update(state="complete", evidence=evidence, error=None)
                 self.store.record(job)
                 return job
