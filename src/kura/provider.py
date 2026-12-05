@@ -91,6 +91,20 @@ def parse_rss(data: bytes) -> list[Release]:
 
 
 class Nyaa:
+    def __init__(self, limiter=None):
+        self.limiter = limiter
+
+    def descriptor_by_id(self, release_id: str) -> bytes:
+        if not isinstance(release_id, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", release_id):
+            raise KuraError("invalid_arguments", "Release ID must be a positive decimal integer")
+        if self.limiter is None:
+            raise KuraError("limiter_unavailable", "Shared Nyaa limiter is required")
+        self.limiter.acquire(30)
+        try:
+            return fetch(f"https://nyaa.si/download/{release_id}.torrent", 4 * 1024**2, True)
+        finally:
+            self.limiter.done()
+
     def search(self, title: str, episode: int, subtitles: str) -> list[Release]:
         category = {"english": "1_2", "raw": "1_4", "any": "1_0"}[subtitles]
         queries = [f"{title} {episode:02d}"]

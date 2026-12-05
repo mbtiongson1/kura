@@ -59,6 +59,18 @@ def parser():
                            help="Overall bytes/sec, optionally suffixed K or M; 0 is unlimited")
             q.add_argument("--resume", action="store_true", help="Explicitly retry an interrupted/failed acquisition")
             q.add_argument("--release-id", help="Disambiguate using an eligible Nyaa release ID")
+    q = sub.add_parser("download-release", help="Download the entire explicitly reviewed public release")
+    q.add_argument("--release-id", required=True, help="Reviewed Nyaa release ID")
+    q.add_argument("--expected-infohash", help="40-hex infohash independently copied from the reviewed dry-run")
+    q.add_argument("--denylist", required=True, help="Tracker/source protection policy file")
+    q.add_argument("--protected", required=True, help="Protected infohash/path policy file")
+    approval = q.add_mutually_exclusive_group()
+    approval.add_argument("--dry-run", action="store_true")
+    approval.add_argument("--yes", action="store_true")
+    q.add_argument("--resume", action="store_true")
+    q.add_argument("--max-download-limit", type=download_limit)
+    q.add_argument("--json", action="store_true")
+    options(q)
     q = sub.add_parser("aliases")
     q.add_argument("title")
     q.add_argument("--refresh", action="store_true", help="Ignore the cached resolution")
@@ -97,7 +109,7 @@ def execute(args):
     try:
         aliases = None if getattr(args, "no_alias", False) else AniList(
             limiter=SharedLimiter(store.root, "anilist", interval=2.0))
-        core = Core(store, Nyaa(), aliases)
+        core = Core(store, Nyaa(limiter=SharedLimiter(store.root, "nyaa", interval=2.0)), aliases)
         overrides = {key: getattr(args, key) for key in asdict(store.prefs())
                      if getattr(args, key, None) is not None}
         if "groups" in overrides:
@@ -111,6 +123,12 @@ def execute(args):
             return {"query": args.title, **core.alias_status(args.title, refresh=args.refresh)}
         if args.command == "downloads":
             return core.status()
+        if args.command == "download-release":
+            return core.download_release(args.release_id, overrides, yes=args.yes, dry_run=args.dry_run,
+                                         resume=args.resume, confirm=confirm,
+                                         max_download_limit=args.max_download_limit,
+                                         expected_infohash=args.expected_infohash,
+                                         denylist=args.denylist, protected=args.protected)
         if args.command == "search":
             p, rows, alias = core.search(args.title, args.episode, overrides,
                                          aliases=not getattr(args, "no_alias", False))

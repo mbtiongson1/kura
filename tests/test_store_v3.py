@@ -185,10 +185,10 @@ class Registry(Case):
                 self.assertEqual(sub.choices, {})
                 self.assertEqual(module.dispatch(argparse.Namespace(command="search"), lambda: 1 / 0), (False, None))
 
-    def test_command_set_is_unchanged(self):
+    def test_command_set(self):
         sub = next(a for a in cli.parser()._actions if isinstance(a, argparse._SubParsersAction))
         self.assertEqual(sorted(sub.choices),
-                         ["aliases", "anilist", "audit", "download", "downloads", "identity", "library", "manifest", "prefs",
+                         ["aliases", "anilist", "audit", "download", "download-release", "downloads", "identity", "library", "manifest", "prefs",
                           "probe", "retain", "seadex", "search", "torrent"])
 
     def test_dispatch_falls_through_in_order(self):

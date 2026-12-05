@@ -94,6 +94,95 @@ class Core:
                 raise
         return {"downloads": self.store.jobs()}
 
+    def download_release(self, release_id: str, overrides: dict, *, yes=False, dry_run=False,
+                         resume=False, confirm=None, max_download_limit=None, expected_infohash=None,
+                         denylist=None, protected=None):
+        """Acquire exactly the explicitly reviewed public release ID, without search."""
+        import hashlib
+        import re
+        from . import batch
+        from .torrent import decode, encode
+        from .protect import load_policy
+        from pathlib import Path
+
+        if denylist is None or protected is None:
+            raise KuraError("invalid_policy", "Both --denylist and --protected policy files are required")
+        policy = load_policy(Path(denylist), Path(protected))
+        if not isinstance(release_id, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", release_id):
+            raise KuraError("invalid_arguments", "Release ID must be a positive decimal integer")
+        if expected_infohash is not None and (not isinstance(expected_infohash, str) or
+                not re.fullmatch(r"[0-9a-fA-F]{40}", expected_infohash)):
+            raise KuraError("invalid_arguments", "Expected infohash must be 40 hexadecimal characters")
+        if not dry_run and expected_infohash is None:
+            raise KuraError("confirmation_required", "Supply --expected-infohash from the reviewed dry-run")
+        if expected_infohash is not None:
+            expected_infohash = expected_infohash.lower()
+        if max_download_limit is not None:
+            downloader.validate_download_limit(max_download_limit)
+        with self.store.lock() as lock_fd:
+            self.store.recover()
+            p = self.preferences(overrides)
+            key = "release:nyaa:" + release_id
+            jobs = self.store.jobs()
+            existing = next((j for j in jobs if j["media_key"] == key), None)
+            if existing and existing["state"] == "complete":
+                raise KuraError("duplicate", "Release already completed", existing=existing)
+            if existing and not resume and not dry_run:
+                raise KuraError("duplicate", "Use --resume for the recorded release", existing=existing)
+            if resume:
+                if not existing:
+                    raise KuraError("no_resume", "No recorded job for this release")
+                descriptor = self.store.descriptor(existing["infohash"])
+                if descriptor is None:
+                    raise KuraError("resume_unavailable", "Recorded descriptor unavailable")
+                expected = existing["infohash"]
+                if expected_infohash is not None and expected_infohash != expected:
+                    raise KuraError("resume_mismatch", "Expected infohash differs from recorded release")
+            else:
+                descriptor = self.provider.descriptor_by_id(release_id)
+                root = decode(descriptor)
+                info = root.get(b"info") if isinstance(root, dict) else None
+                if not isinstance(info, dict):
+                    raise KuraError("invalid_torrent", "Descriptor has no info dictionary")
+                fetched_hash = hashlib.sha1(encode(info)).hexdigest()
+                expected = expected_infohash if expected_infohash is not None else fetched_hash
+            safe_descriptor, _ = batch.policy_descriptor(descriptor, policy)
+            torrent = batch.inspect(safe_descriptor, expected, p.max_size_mb * 1024**2)
+            directory = destination(p.destination) / torrent.infohash
+            no_symlinks(directory)
+            other = next((j for j in jobs if j["infohash"] == torrent.infohash), None)
+            if other and (not existing or other["media_key"] != key):
+                raise KuraError("duplicate", "Torrent already has a recorded job", existing=other)
+            if resume and existing["destination"] != str(directory):
+                raise KuraError("resume_mismatch", "Resume must use the recorded destination")
+            plan = {"source": "nyaa", "release_id": release_id, "infohash": torrent.infohash,
+                    "media_key": key, "preferences": asdict(p), "destination": str(directory),
+                    "expected_size_bytes": torrent.length, "file_count": len(torrent.files),
+                    "files": [{"path": "/".join(f.path), "size_bytes": f.length} for f in torrent.files],
+                    "uri_type": "validated_torrent", "resume": resume,
+                    "protection_policy_sha256": policy.sha256}
+            if dry_run:
+                return {"state": "planned", **plan}
+            if not yes and not (confirm and confirm(plan)):
+                raise KuraError("confirmation_required", "Review --dry-run and explicitly confirm")
+            downloader.require_release_supervision()
+            downloader.require_release_isolation()
+            ensure_dir(directory)
+            batch.check_resume_tree(torrent, directory, resume)
+            job = {**plan, "state": "acquiring", "authorization": "explicit_yes" if yes else "interactive"}
+            self.store.record(job, safe_descriptor)
+            try:
+                evidence = downloader.run(torrent, directory, self.store.root, lock_fd=lock_fd,
+                                          max_download_limit=max_download_limit, whole_release=True)
+                job.update(state="complete", evidence=evidence, error=None)
+                self.store.record(job)
+                return job
+            except BaseException as e:
+                job.update(state="interrupted" if isinstance(e, (KeyboardInterrupt, SystemExit)) else "failed",
+                           error=e.code if isinstance(e, KuraError) else type(e).__name__)
+                self.store.record(job)
+                raise
+
     def download(self, title: str, episode: int, overrides: dict, *,
                  dry_run=False, yes=False, resume=False, release_id=None, confirm=None,
                  aliases: bool = True, max_download_limit: str | None = None):

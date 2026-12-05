@@ -176,6 +176,11 @@ def _public_tracker(url: str) -> bool:
     return parts.path in _PUBLIC_PATHS
 
 
+def public_tracker_url(url: str) -> bool:
+    """Whether announce data is unambiguous and contains no apparent credentials."""
+    return _public_tracker(url)
+
+
 def magnet(meta: TorrentMeta, protection: Protection) -> str | None:
     """Credential-free magnet link, or None for anything protected or private."""
     if protection.protected or meta.private:

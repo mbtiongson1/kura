@@ -27,6 +27,21 @@ def validate_download_limit(value):
     return value
 
 
+def require_release_supervision():
+    """Whole-release downloads require an OS-enforced child death guard."""
+    if not (sys.platform.startswith("linux") or sys.platform == "android"):
+        raise KuraError("unsupported_platform", "Whole-release downloads require Linux/Android parent-death supervision")
+
+
+def require_release_isolation():
+    """Fail closed until the downloader is isolated from concurrent local writers.
+
+    Mode/ownership checks alone cannot protect against same-UID writers, ACLs, mount
+    replacement, or changes between checks and aria2's pathname-based opens.
+    """
+    raise KuraError("isolation_unavailable", "Whole-release acquisition disabled: secure destination isolation is unavailable")
+
+
 def parent_death_guard():
     """Linux/Android: terminate aria2 even if its supervising Python gets SIGKILL."""
     if sys.platform == "darwin":
@@ -76,7 +91,11 @@ def stop_child(proc):
 
 
 def run(torrent: Torrent, directory: Path, state_root: Path, timeout: int = 1800, *,
-        lock_fd: int | None = None, max_download_limit: str | None = None) -> dict:
+        lock_fd: int | None = None, max_download_limit: str | None = None,
+        whole_release: bool = False) -> dict:
+    if whole_release:
+        require_release_supervision()
+        require_release_isolation()
     if max_download_limit is not None:
         validate_download_limit(max_download_limit)
         suffix = max_download_limit[-1]
@@ -94,7 +113,10 @@ def run(torrent: Torrent, directory: Path, state_root: Path, timeout: int = 1800
     ensure_dir(directory)
     payload = directory / torrent.name
     allocated = 0
-    if payload.exists() or payload.is_symlink():
+    if whole_release:
+        from .batch import allocated_bytes
+        allocated = allocated_bytes(torrent, directory)
+    if not whole_release and (payload.exists() or payload.is_symlink()):
         regular_file(payload)
         stat = payload.stat()
         # st_size alone overcredits sparse files. Only already allocated blocks
@@ -124,6 +146,12 @@ def run(torrent: Torrent, directory: Path, state_root: Path, timeout: int = 1800
         "--listen-port=49160-49200", "--disable-ipv6=true",
         "--dir=" + str(directory), "--torrent-file=" + str(descriptor),
     ]
+    if whole_release:
+        # The reviewed descriptor's trackers and webseeds are never passed to aria2.
+        # Discover public peers only through DHT; do not send the hash to a tracker.
+        args.remove("--enable-dht=false")
+        args.remove("--bt-tracker=http://nyaa.tracker.wf:7777/announce")
+        args.append("--enable-dht=true")
     if max_download_limit is not None:
         args.append("--max-overall-download-limit=" + max_download_limit)
     # No inherited proxy, ARIA2 configuration, shell environment or stdin.
@@ -142,6 +170,10 @@ def run(torrent: Torrent, directory: Path, state_root: Path, timeout: int = 1800
         if code != 0:
             raise KuraError("download_failed", "aria2 did not complete; partial data preserved",
                             downloader_exit=code)
+        if whole_release:
+            from .batch import check_resume_tree, verify as verify_batch
+            check_resume_tree(torrent, directory, True)
+            return verify_batch(torrent, directory)
         return verify(torrent, directory)
     except OSError as e:
         raise KuraError("downloader_error", "Could not execute aria2") from e
