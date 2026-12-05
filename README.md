@@ -93,9 +93,9 @@ cannot re-acquire the same episode.
 English/raw subtitle preference means the provider category, **not** inspected subtitle
 tracks or a guarantee of language. Nyaa trusted status is not a legal-rights guarantee.
 
-The parser deliberately accepts only `Series - 03` or `Series S02E03` with metadata
+The single-episode parser deliberately accepts only `Series - 03` or `Series S02E03` with metadata
 tags. Query `Series S02` for the latter. No fuzzy titles, episode ranges, season packs,
-multiple files or inferred specials. Unsupported naming is rejected rather than guessed.
+multiple files or inferred specials in `download`. Unsupported naming is rejected rather than guessed.
 Numeric metadata is fail-closed: only explicit codec/quality/audio/dimension/frame-rate,
 version, standalone year and CRC formats are recognized. Unknown numeric tags, including
 numeric release-group labels, are unsupported rather than interpreted as safe metadata.
@@ -122,6 +122,51 @@ redirects and discards all descriptor trackers/webseeds; aria2 uses one fixed Ny
 Torrent peer traffic exposes your IP and uses a temporary BitTorrent listener; **no RPC
 endpoint** is enabled. Keep aria2 patched. There is no persistent seeding service;
 `--seed-time=0` exits at completion, though BitTorrent may upload pieces while downloading.
+
+## Reviewed whole releases
+
+Inspect exactly one public Nyaa ID (no title search):
+
+```sh
+kura download-release --release-id 12345 --denylist deny.txt --protected protected.txt --max-size-mb 10000 --dry-run
+```
+
+Review the plan and its `infohash` and confirm authorization. The intended acquisition
+and retry syntax is:
+
+```sh
+kura download-release --release-id 12345 --denylist deny.txt --protected protected.txt --max-size-mb 10000 --expected-infohash 0123456789abcdef0123456789abcdef01234567 --yes
+kura download-release --release-id 12345 --denylist deny.txt --protected protected.txt --max-size-mb 10000 --expected-infohash 0123456789abcdef0123456789abcdef01234567 --yes --resume
+```
+
+**Acquisition is currently disabled**: it returns `isolation_unavailable` on supported
+platforms. macOS returns `unsupported_platform`; dry-run remains available. aria2 uses
+pathnames and neither private directory modes nor no-follow verification prevent a
+same-UID process from replacing files concurrently; isolation from other users, ACLs,
+mount changes and same-UID writers is not established. A secure isolation mechanism is
+needed before enabling transfer. No transfer should be inferred from mocked tests.
+
+Both policy files must be explicitly supplied, including on resume; their format is the
+same as the handover policy described below. Descriptors are classified before DHT:
+private, denylisted, protected, unknown or credential-bearing announce data is refused.
+The only recognized public announce URL is exactly
+`http://nyaa.tracker.wf:7777/announce`; any other endpoint or source-tagged torrent is refused. Public-looking announce syntax alone is not
+proof a tracker is public. Webseeds are discarded; only credential-free recognized
+announce provenance is retained for policy re-evaluation. Review filenames and other
+info-dictionary metadata too: they are retained in the local receipt/descriptor and can
+contain sensitive user-provided text. Never put private policy files or receipts in a
+public repository. Resume rechecks the current policy against the stored provenance and
+requires the reviewed hash and same destination; existing data is never accepted for a
+new job. Only bounded simple v1 descriptors and safe paths are accepted. When isolation
+is implemented, transfers use DHT (peer traffic exposes your IP) and completion requires
+verification of every torrent piece, including cross-file pieces.
+
+The completed job is the receipt; its `files` field is the planned list of objects
+`{"path": "relative/path", "size_bytes": integer}`. Its verified
+`evidence` is `{"kind": "torrent_batch", "pieces_verified": integer, "files": [...]}`;
+`evidence.files` contains objects `{"path": "/absolute/payload/path", "size_bytes": integer,
+"sha256": "64 lowercase hexadecimal characters"}` in torrent order. These hashes are
+calculated from verified payload bytes, not supplied by the descriptor.
 
 ## Library handover: reacquisition manifest (read-only)
 Kura can answer one question about an existing media library: which titles could be
