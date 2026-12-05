@@ -35,6 +35,11 @@ def options(parser):
     parser.add_argument("--destination", help="private[/folder] or shared[/folder]")
 
 
+def download_limit(value):
+    from .downloader import validate_download_limit
+    return validate_download_limit(value)
+
+
 def parser():
     p = Parser(prog="kura", description="Authorized single-episode acquisition on Termux")
     sub = p.add_subparsers(dest="command", required=True, parser_class=Parser)
@@ -50,6 +55,8 @@ def parser():
             approval = q.add_mutually_exclusive_group()
             approval.add_argument("--dry-run", action="store_true")
             approval.add_argument("--yes", action="store_true", help="Confirm authorization for this single torrent")
+            q.add_argument("--max-download-limit", type=download_limit,
+                           help="Overall bytes/sec, optionally suffixed K or M; 0 is unlimited")
             q.add_argument("--resume", action="store_true", help="Explicitly retry an interrupted/failed acquisition")
             q.add_argument("--release-id", help="Disambiguate using an eligible Nyaa release ID")
     q = sub.add_parser("aliases")
@@ -111,7 +118,7 @@ def execute(args):
                     "identity": alias, "candidates": [r.json() for r in rows]}
         return core.download(args.title, args.episode, overrides, dry_run=args.dry_run,
                              yes=args.yes, resume=args.resume, release_id=args.release_id, confirm=confirm,
-                             aliases=not args.no_alias)
+                             aliases=not args.no_alias, max_download_limit=args.max_download_limit)
     finally:
         store.db.close()
 

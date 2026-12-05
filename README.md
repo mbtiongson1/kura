@@ -105,6 +105,15 @@ group tier. Seed counts do not resolve identity ambiguity. If refused, inspect s
 and explicitly choose an eligible `--release-id 12345`; this can also select an untrusted
 release. It does not bypass title, episode, size, filename or path validation.
 
+`kura download TITLE --episode 3 --yes --max-download-limit 100K` limits the
+foreground transfer's overall download rate. The optional per-invocation value is
+bytes per second, with an uppercase `K` (1024) or `M` (1048576) suffix; `0` means
+unlimited. It is not saved as a preference: repeat it on `--resume`. Without the
+option, aria2's default applies. The normal 1800-second timeout is unchanged unless
+a nonzero limit is supplied; then Kura allows at least twice the ideal full-file
+transfer time plus 300 seconds, capped at seven days (or the caller's longer explicit
+timeout). Slow peers can still cause a timeout; partial data is preserved for resume.
+
 `--dry-run` fetches/inspects metadata but never starts aria2 or reserves a job.
 Without `--yes`, a terminal asks for literal `yes`; noninteractive calls refuse.
 `--yes` asserts permission for this one selected torrent, not ongoing automation.

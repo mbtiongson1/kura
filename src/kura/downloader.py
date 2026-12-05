@@ -1,6 +1,7 @@
 """Foreground aria2 adapter. No shell, config, hooks, daemon or RPC."""
 import ctypes
 import os
+import re
 from pathlib import Path
 import signal
 import sys
@@ -12,6 +13,18 @@ from .safety import ensure_dir, private_file, regular_file
 from .torrent import Torrent, verify
 
 RESERVE = 64 * 1024**2
+
+
+def validate_download_limit(value):
+    """Accept aria2 byte rates with optional binary K/M suffix; 0 means unlimited."""
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,19}[KM]?", value):
+        raise KuraError("invalid_arguments", "Download limit must be bytes/sec with optional K or M suffix")
+    suffix = value[-1]
+    number = int(value[:-1] if suffix in "KM" else value)
+    multiplier = {"K": 1024, "M": 1024**2}.get(suffix, 1)
+    if number * multiplier > 2**63 - 1:
+        raise KuraError("invalid_arguments", "Download limit is too large")
+    return value
 
 
 def parent_death_guard():
@@ -63,7 +76,17 @@ def stop_child(proc):
 
 
 def run(torrent: Torrent, directory: Path, state_root: Path, timeout: int = 1800, *,
-        lock_fd: int | None = None) -> dict:
+        lock_fd: int | None = None, max_download_limit: str | None = None) -> dict:
+    if max_download_limit is not None:
+        validate_download_limit(max_download_limit)
+        suffix = max_download_limit[-1]
+        rate = int(max_download_limit[:-1] if suffix in "KM" else max_download_limit)
+        rate *= {"K": 1024, "M": 1024**2}.get(suffix, 1)
+        if rate:
+            # Allow twice the ideal transfer time plus setup, bounded to seven days.
+            # Never reduce a caller's explicit timeout or alter the uncapped default.
+            estimate = 2 * ((torrent.length + rate - 1) // rate) + 300
+            timeout = max(timeout, min(estimate, 7 * 24 * 3600))
     binary = shutil.which("aria2c")
     if not binary:
         hint = "brew install aria2" if sys.platform == "darwin" else "pkg install aria2"
@@ -101,6 +124,8 @@ def run(torrent: Torrent, directory: Path, state_root: Path, timeout: int = 1800
         "--listen-port=49160-49200", "--disable-ipv6=true",
         "--dir=" + str(directory), "--torrent-file=" + str(descriptor),
     ]
+    if max_download_limit is not None:
+        args.append("--max-overall-download-limit=" + max_download_limit)
     # No inherited proxy, ARIA2 configuration, shell environment or stdin.
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(state_root),
            "TMPDIR": os.environ.get("TMPDIR", str(state_root)), "LANG": "C.UTF-8"}

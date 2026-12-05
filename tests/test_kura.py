@@ -340,6 +340,41 @@ class Case(unittest.TestCase):
         self.assertNotIn("HTTP_PROXY", kwargs["env"])
         self.assertFalse(list(self.store.root.glob("*.torrent")))
 
+    def test_download_limit_validation_and_forwarding(self):
+        from kura.cli import parser
+        for value in ("0", "1024", "128K", "2M"):
+            args = parser().parse_args(["download", "Example", "--episode", "1", "--max-download-limit", value])
+            self.assertEqual(args.max_download_limit, value)
+        for value in ("", "-1", "1G", "1k", "1.5M", "1M\n", "9223372036854775808"):
+            with self.subTest(value=value):
+                self.error("invalid_arguments", parser().parse_args,
+                           ["download", "Example", "--episode", "1", "--max-download-limit=" + value])
+                self.error("invalid_arguments", self.core.download, "Kura Sample", 3, {},
+                           dry_run=True, max_download_limit=value)
+        with patch("kura.downloader.run", return_value={}) as download:
+            self.core.download("Kura Sample", 3, {}, yes=True, max_download_limit="128K")
+            self.assertEqual(download.call_args.kwargs["max_download_limit"], "128K")
+        proc = Mock()
+        proc.wait.return_value = 9
+        proc.poll.return_value = 9
+        with patch("kura.downloader.shutil.which", return_value="/bin/aria2c"), \
+             patch("kura.downloader.subprocess.Popen", return_value=proc) as popen:
+            self.error("download_failed", run, self.torrent, self.root / "out", self.store.root,
+                       max_download_limit="128K")
+        self.assertIn("--max-overall-download-limit=128K", popen.call_args.args[0])
+
+    def test_download_limit_adjusts_finite_timeout(self):
+        proc = Mock()
+        proc.wait.return_value = 9
+        proc.poll.return_value = 9
+        large = replace(self.torrent, length=200 * 1024**2)
+        with patch("kura.downloader.shutil.which", return_value="/bin/aria2c"), \
+             patch("kura.downloader.subprocess.Popen", return_value=proc):
+            for limit, expected in ((None, 1800), ("0", 1800), ("100K", 4396), ("1", 604800)):
+                self.error("download_failed", run, large, self.root / "out", self.store.root,
+                           max_download_limit=limit)
+                self.assertEqual(proc.wait.call_args.kwargs["timeout"], expected)
+
     def test_subprocess_timeout_and_ctrl_c_terminate(self):
         for error in (subprocess.TimeoutExpired("aria2c", 1), KeyboardInterrupt()):
             proc = Mock()
